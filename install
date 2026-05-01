@@ -1,0 +1,89 @@
+#!/usr/bin/env bash
+# install — OS-detecting dispatcher for install.sh / install.ps1.
+#
+# Run from any POSIX shell (bash, zsh, Git Bash, MSYS, Cygwin, WSL):
+#     bash install
+# Native Windows users without a POSIX shell should run install.ps1 directly:
+#     powershell -ExecutionPolicy Bypass -File .\install.ps1
+
+set -euo pipefail
+
+here="$(cd -- "$(dirname -- "${BASH_SOURCE[0]:-$0}")" && pwd)"
+
+# ----- pretty output (color only on a TTY) -----
+if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
+    C_INFO=$'\033[1;34m'; C_ERR=$'\033[1;31m'; C_RST=$'\033[0m'
+else
+    C_INFO=; C_ERR=; C_RST=
+fi
+log() { printf '%s[install]%s %s\n' "$C_INFO" "$C_RST" "$*"; }
+die() { printf '%s[err ]%s   %s\n' "$C_ERR" "$C_RST" "$*" >&2; exit 1; }
+
+usage() {
+    cat <<'USAGE'
+Usage: bash install [options]
+
+Cross-platform options (parsed here, translated for the target OS):
+  --yes, -y      Skip the OpenCode installer confirmation prompt.
+                 Maps to OPENCODE_INSTALL_YES=1 on Linux/macOS;
+                 the Windows installer always runs unattended.
+  -h, --help     Show this message.
+
+Per-OS options should be passed by invoking the underlying script directly:
+  bash install.sh [...]      # Linux/macOS
+  powershell -File install.ps1 [-AllowAdmin] [-OpencodeSha256 ...] [-GitSha256 ...]
+USAGE
+}
+
+# Cross-platform flag parsing. Anything else is rejected here rather than
+# blindly forwarded, since flag syntax differs between bash and PowerShell.
+yes_flag=0
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --yes|-y)   yes_flag=1; shift ;;
+        -h|--help)  usage; exit 0 ;;
+        *)
+            die "Unknown dispatcher argument: '$1'. Pass per-OS flags by calling install.sh or install.ps1 directly. Use -h for help."
+            ;;
+    esac
+done
+
+if [ "$yes_flag" -eq 1 ]; then
+    export OPENCODE_INSTALL_YES=1
+fi
+
+dispatch_bash() {
+    local sh="$here/install.sh"
+    [ -f "$sh" ] || die "install.sh not found next to this dispatcher: $sh"
+    log "Dispatching to install.sh"
+    exec bash "$sh"
+}
+
+dispatch_powershell() {
+    local ps1="$here/install.ps1"
+    [ -f "$ps1" ] || die "install.ps1 not found next to this dispatcher: $ps1"
+
+    # Translate the path for native PowerShell when running under MSYS/Cygwin.
+    if command -v cygpath >/dev/null 2>&1; then
+        ps1=$(cygpath -w "$ps1")
+    fi
+
+    if command -v powershell.exe >/dev/null 2>&1; then
+        log "Dispatching to install.ps1 via powershell.exe"
+        exec powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$ps1"
+    elif command -v pwsh >/dev/null 2>&1; then
+        log "Dispatching to install.ps1 via pwsh"
+        exec pwsh -NoProfile -ExecutionPolicy Bypass -File "$ps1"
+    else
+        die "PowerShell not found on PATH. Open PowerShell and run install.ps1 directly."
+    fi
+}
+
+uname_s=$(uname -s 2>/dev/null || printf 'unknown')
+log "uname -s: $uname_s"
+
+case "$uname_s" in
+    Linux*|Darwin*)         dispatch_bash ;;
+    CYGWIN*|MINGW*|MSYS*)   dispatch_powershell ;;
+    *)                      die "Unsupported OS: $uname_s" ;;
+esac
